@@ -1,0 +1,32 @@
+appId: app.captchafordiscord.desktop
+productName: Captcha for Discord
+electronVersion: 45.5.0
+electronDist: desktop/node_modules/electron/dist
+asar: false
+npmRebuild: false
+
+directories:
+  output: dist
+
+files:
+  - src/**/*.js
+  - desktop/main.js
+  - desktop/preload.cjs
+  - desktop/ui/**/*
+  - "!**/.env*"
+  - "!**/.voice-captcha-access-*"
+  - "!**/captcha-images/**"
+  - "!desktop/node_modules/**"
+
+win:
+  target:
+    - target: portable
+      arch: x64
+  executableName: Captcha-for-Discord
+  signAndEditExecutable: false
+
+portable:
+  artifactName: Captcha-for-Discord.exe
+  # electron-builder 26.18.0 only omits the shared UNPACK_DIR_NAME for boolean true.
+  # The NSIS launcher then uses a unique $PLUGINSDIR\app for each invocation.
+  unpackDirName: true

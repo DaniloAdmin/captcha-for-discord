@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Captcha for Discord</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="toolbar">
+    <div class="toolbar-inner">
+      <div class="heading">
+        <span class="app-mark" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
+        <h1>Captcha for Discord</h1>
+      </div>
+      <div class="bot-controls">
+        <button id="discord-config" class="button button-config" type="button" title="Импортировать настройки Discord из файла .env" disabled>Импорт .env</button>
+        <div id="bot-status" class="status" data-phase="stopped" role="status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="bot-status-text">Загрузка…</span>
+        </div>
+        <button id="bot-toggle" class="button button-primary" type="button" disabled>
+          <span class="start-icon" aria-hidden="true"></span><span id="bot-toggle-text">Запустить</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="card presets-card" aria-labelledby="presets-heading">
+      <h2 id="presets-heading">Пресеты</h2>
+      <div class="preset-picker">
+        <label class="visually-hidden" for="preset-select">Пресет для редактирования</label>
+        <select id="preset-select" disabled></select>
+        <button id="new-preset" class="button button-add" type="button" disabled><span aria-hidden="true">+</span> Новый</button>
+        <button id="activate-preset" class="button button-use" type="button" disabled>Использовать</button>
+      </div>
+      <div id="active-preset" class="active-preset" role="status">
+        <span class="active-preset-dot" aria-hidden="true"></span>
+        <span id="active-preset-label" class="active-preset-label">Активный</span>
+        <strong id="active-preset-name">—</strong>
+      </div>
+      <div class="preset-mode-row">
+        <div class="preset-mode" role="group" aria-label="Режим капчи" aria-describedby="mode-hint">
+          <button class="mode-button" type="button" data-mode="fixed" aria-pressed="true" disabled>Выбранный пресет</button>
+          <button class="mode-button" type="button" data-mode="random" aria-pressed="false" disabled>Случайный пресет</button>
+        </div>
+        <p id="mode-hint">Новые проверки используют активный пресет.</p>
+      </div>
+    </section>
+
+    <section class="card photos-card" aria-labelledby="photos-heading">
+      <div class="card-heading">
+        <h2 id="photos-heading">Картинки</h2>
+        <p>Нажми на фото, чтобы включить или исключить его из капчи. Корзина удаляет фото из библиотеки.</p>
+      </div>
+
+      <section class="photo-group" aria-labelledby="matching-heading">
+        <div class="group-heading">
+          <div>
+            <h3 id="matching-heading">Правильные</h3>
+            <p id="matching-count">Нужно от 3 разных фото</p>
+          </div>
+          <button class="button button-add" type="button" data-add="matching" disabled><span aria-hidden="true">+</span> Добавить</button>
+        </div>
+        <div id="matching-gallery" class="gallery" aria-label="Правильные картинки" aria-busy="true"></div>
+      </section>
+
+      <section class="photo-group" aria-labelledby="other-heading">
+        <div class="group-heading">
+          <div>
+            <h3 id="other-heading">Неправильные</h3>
+            <p id="other-count">Нужно от 4 разных фото</p>
+          </div>
+          <button class="button button-add" type="button" data-add="other" disabled><span aria-hidden="true">+</span> Добавить</button>
+        </div>
+        <div id="other-gallery" class="gallery" aria-label="Неправильные картинки" aria-busy="true"></div>
+      </section>
+    </section>
+
+    <div class="sidebar">
+      <section class="card settings-card" aria-labelledby="settings-heading">
+        <div class="card-heading">
+          <h2 id="settings-heading">Настройки пресета</h2>
+        </div>
+        <div class="field">
+          <div class="field-heading"><label for="preset-name">Название</label></div>
+          <input id="preset-name" type="text" maxlength="60" placeholder="Например, Автобусы" spellcheck="false" disabled>
+        </div>
+        <div class="field">
+          <div class="field-heading">
+            <label for="prompt">Текст задания</label>
+            <span id="prompt-count" class="counter" aria-hidden="true">0 / 600</span>
+          </div>
+          <textarea id="prompt" maxlength="600" rows="4" placeholder="Например, выбери все автобусы на картинках" disabled></textarea>
+        </div>
+        <div class="field probability">
+          <div class="field-heading">
+            <label for="repeat-chance">Повторная капча</label>
+            <output for="repeat-chance" id="repeat-value">0%</output>
+          </div>
+          <p id="repeat-help">Шанс получить ещё одну капчу после правильного ответа.</p>
+          <input id="repeat-chance" type="range" min="0" max="100" value="0" aria-describedby="repeat-help" disabled>
+          <div class="scale" aria-hidden="true"><span>Никогда</span><span>Всегда</span></div>
+        </div>
+        <div class="save-area">
+          <div id="settings-status" class="settings-status" role="status">Загрузка настроек…</div>
+          <button id="save-settings" class="button button-primary button-save" type="button" disabled>Сохранить пресет</button>
+        </div>
+      </section>
+
+      <details id="bot-log" class="card log-card">
+        <summary>
+          <span class="log-icon" aria-hidden="true"></span>
+          <span class="log-label">Журнал бота</span>
+          <span class="chevron" aria-hidden="true"></span>
+        </summary>
+        <div class="log-content">
+          <p id="empty-log">Здесь появятся сообщения бота после запуска.</p>
+          <ol id="log-entries" aria-label="Сообщения бота"></ol>
+        </div>
+      </details>
+    </div>
+
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+  </main>
+</body>
+</html>

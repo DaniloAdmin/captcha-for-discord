@@ -1,0 +1,19 @@
+{
+  "name": "captcha-for-discord",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "desktop/main.js",
+  "description": "Image CAPTCHA for Discord voice channels, for fun or for an extra check before joining.",
+  "engines": {
+    "node": ">=22.9.0"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "build:desktop": "node desktop/node_modules/electron-builder/cli.js --config desktop/electron-builder.yml --win --x64 --publish never"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
+    "discord.js": "14.26.2"
+  }
+}
