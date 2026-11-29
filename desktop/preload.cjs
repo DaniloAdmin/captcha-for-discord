@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('captchaDesk', {
   activatePreset: (id) => ipcRenderer.invoke('captcha:activate-preset', id),
   setPresetMode: (mode) => ipcRenderer.invoke('captcha:set-preset-mode', mode),
   importDiscordConfig: () => ipcRenderer.invoke('captcha:import-discord-config'),
+  getRoleOptions: () => ipcRenderer.invoke('captcha:get-role-options'),
+  saveSelectedRoles: (roleIds) => ipcRenderer.invoke('captcha:save-selected-roles', roleIds),
   startBot: () => ipcRenderer.invoke('captcha:start-bot'),
   stopBot: () => ipcRenderer.invoke('captcha:stop-bot'),
   onBotState: (listener) => {

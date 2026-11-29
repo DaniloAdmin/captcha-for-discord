@@ -16,6 +16,18 @@ const presetSelect = element('preset-select');
 const newPresetButton = element('new-preset');
 const activateButton = element('activate-preset');
 const configButton = element('discord-config');
+const rolesButton = element('roles-button');
+const rolesDialog = element('roles-dialog');
+const rolesForm = element('roles-form');
+const rolesClose = element('roles-close');
+const rolesCancel = element('roles-cancel');
+const rolesSave = element('roles-save');
+const rolesList = element('roles-list');
+const rolesSearch = element('roles-search');
+const rolesOptions = element('roles-options');
+const rolesOperation = element('roles-operation');
+const rolesError = element('roles-error');
+const rolesRetry = element('roles-retry');
 const nameInput = element('preset-name');
 const promptInput = element('prompt');
 const repeatInput = element('repeat-chance');
@@ -40,6 +52,10 @@ let ready = false;
 let busy = false;
 let reloadError;
 let noticeTimer;
+let roleOptions;
+let selectedRoleIds = new Set();
+let rolesLoadId = 0;
+let savingRoles = false;
 
 function settingsForSave(preset) {
   return {
@@ -91,6 +107,9 @@ function refreshControls() {
   configButton.disabled = locked || isBotActive;
   configButton.dataset.missing = String(!hasDiscordConfig);
   configButton.textContent = hasDiscordConfig ? 'Импорт .env' : 'Подключить Discord';
+  rolesButton.disabled = locked || !hasDiscordConfig || starting || stopping;
+  rolesButton.title = hasDiscordConfig ? '' : 'Подключи Discord через файл .env';
+  element('roles-restart').hidden = !running && !starting;
   botToggle.disabled = locked || stopping || (!isBotActive && (!hasDiscordConfig || !activePresetId));
   botToggle.title = !hasDiscordConfig ? 'Подключи Discord через файл .env' : '';
   botToggle.classList.toggle('is-stop', running || starting || stopping);
@@ -293,6 +312,126 @@ function receiveState(state) {
   displayBot(state.bot);
 }
 
+function refreshRoleSelection() {
+  const count = selectedRoleIds.size;
+  element('roles-count').textContent = `Выбрано ролей — ${count}`;
+  element('roles-empty-note').hidden = count !== 0;
+  element('roles-hide-note').hidden = count !== 0 || !roleOptions.hideTarget;
+}
+
+function renderRoleOptions() {
+  const query = rolesSearch.value.trim().toLocaleLowerCase('ru');
+  const visibleRoles = roleOptions.roles.filter((role) => role.name.toLocaleLowerCase('ru').includes(query));
+  const nameCounts = new Map();
+  for (const { name } of roleOptions.roles) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+
+  const contents = document.createDocumentFragment();
+  for (const role of visibleRoles) {
+    const row = document.createElement('label');
+    row.className = 'role-option';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = selectedRoleIds.has(role.id);
+    input.addEventListener('change', () => {
+      if (input.checked) selectedRoleIds.add(role.id);
+      else selectedRoleIds.delete(role.id);
+      refreshRoleSelection();
+    });
+    const swatch = document.createElement('span');
+    swatch.className = 'role-color';
+    swatch.setAttribute('aria-hidden', 'true');
+    if (role.color) swatch.style.backgroundColor = `#${role.color.toString(16).padStart(6, '0')}`;
+    const name = document.createElement('span');
+    name.className = 'role-name';
+    name.textContent = role.name;
+    name.title = role.name;
+    row.append(input, swatch, name);
+    if (nameCounts.get(role.name) > 1) {
+      const id = document.createElement('span');
+      id.className = 'role-id';
+      id.textContent = role.id;
+      row.append(id);
+    }
+    contents.append(row);
+  }
+  if (!visibleRoles.length) {
+    const empty = document.createElement('p');
+    empty.className = 'roles-list-empty';
+    empty.textContent = query ? 'По этому запросу ничего не найдено.' : 'На сервере пока нет доступных ролей.';
+    contents.append(empty);
+  }
+  rolesList.replaceChildren(contents);
+  rolesList.scrollTop = 0;
+}
+
+async function loadRoleOptions() {
+  const loadId = ++rolesLoadId;
+  roleOptions = undefined;
+  rolesOptions.hidden = true;
+  rolesSave.disabled = true;
+  rolesError.hidden = true;
+  rolesRetry.hidden = true;
+  rolesOperation.textContent = 'Загружаем роли из Discord…';
+  rolesOperation.hidden = false;
+  try {
+    const options = await desk.getRoleOptions();
+    if (!rolesDialog.open || loadId !== rolesLoadId) return;
+    roleOptions = options;
+    const availableRoleIds = new Set(options.roles.map(({ id }) => id));
+    selectedRoleIds = new Set(options.selectedRoleIds.filter((id) => availableRoleIds.has(id)));
+    element('roles-guild').textContent = options.guildName;
+    element('roles-guild').hidden = !options.guildName;
+    rolesSearch.value = '';
+    renderRoleOptions();
+    refreshRoleSelection();
+    rolesOptions.hidden = false;
+    rolesSave.disabled = false;
+    if (document.activeElement === rolesClose) rolesSearch.focus();
+  } catch (error) {
+    if (!rolesDialog.open || loadId !== rolesLoadId) return;
+    rolesError.textContent = errorMessage(error);
+    rolesError.hidden = false;
+    rolesRetry.hidden = false;
+  } finally {
+    if (loadId === rolesLoadId) rolesOperation.hidden = true;
+  }
+}
+
+async function saveRoleSelection(event) {
+  event.preventDefault();
+  if (!roleOptions || savingRoles) return;
+  const shouldRestart = bot.phase === 'running' || bot.phase === 'starting';
+  savingRoles = true;
+  rolesSave.disabled = true;
+  rolesClose.disabled = true;
+  rolesCancel.disabled = true;
+  rolesOptions.disabled = true;
+  rolesError.hidden = true;
+  rolesOperation.textContent = shouldRestart ? 'Сохраняем роли и перезапускаем бота…' : 'Сохраняем роли…';
+  rolesOperation.hidden = false;
+  try {
+    const result = await desk.saveSelectedRoles([...selectedRoleIds]);
+    displayBot(result.bot);
+    rolesDialog.close();
+    if (shouldRestart && result.bot.phase === 'error') {
+      showNotice('Роли сохранены. При запуске бота возникла ошибка. Подробности в журнале.', 'error');
+    } else {
+      showNotice('Настройки ролей сохранены.');
+    }
+  } catch (error) {
+    rolesError.textContent = errorMessage(error);
+    rolesError.hidden = false;
+  } finally {
+    savingRoles = false;
+    rolesSave.disabled = false;
+    rolesClose.disabled = false;
+    rolesCancel.disabled = false;
+    rolesOptions.disabled = false;
+    rolesOperation.hidden = true;
+    if (rolesDialog.open) rolesSave.focus();
+  }
+}
+
 async function runAction(action) {
   if (!ready || busy) return;
   notice.hidden = true;
@@ -365,6 +504,22 @@ configButton.addEventListener('click', () => runAction(async () => {
   editPreset(draft.id);
   showNotice('Настройки Discord загружены.');
 }));
+rolesButton.addEventListener('click', () => {
+  element('roles-guild').hidden = true;
+  rolesDialog.showModal();
+  void loadRoleOptions();
+});
+rolesClose.addEventListener('click', () => rolesDialog.close());
+rolesCancel.addEventListener('click', () => rolesDialog.close());
+rolesDialog.addEventListener('cancel', (event) => {
+  if (savingRoles) event.preventDefault();
+});
+rolesRetry.addEventListener('click', loadRoleOptions);
+rolesSearch.addEventListener('input', renderRoleOptions);
+rolesSearch.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') event.preventDefault();
+});
+rolesForm.addEventListener('submit', saveRoleSelection);
 saveButton.addEventListener('click', () => runAction(saveDraft));
 botToggle.addEventListener('click', () => runAction(async () => {
   if (bot.phase === 'running' || bot.phase === 'starting') {
@@ -387,7 +542,7 @@ for (const button of addButtons) {
 document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     event.preventDefault();
-    if (!saveButton.disabled) void runAction(saveDraft);
+    if (!rolesDialog.open && !saveButton.disabled) void runAction(saveDraft);
   }
 });
 

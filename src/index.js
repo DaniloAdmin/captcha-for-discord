@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import { ChannelType, Client, Events, GatewayIntentBits, PermissionFlagsBits } from 'discord.js';
 import { loadCaptchaImages } from './captcha.js';
+import { readCaptchaRoleIds } from './role-selection.js';
 import { TemporaryVoiceAccess } from './temporary-access.js';
 import { VoiceVerification } from './verification.js';
 
@@ -12,11 +13,11 @@ function readConfig() {
   const lobbyId = readId('LOBBY_CHANNEL_ID');
   const targetId = readId('TARGET_CHANNEL_ID');
   const noticeId = readId('VERIFY_CHANNEL_ID', false);
-  const roleId = readId('CAPTCHA_ROLE_ID', false);
+  const roleIds = readCaptchaRoleIds(process.env);
   const hideTarget = process.env.HIDE_TARGET_DURING_CAPTCHA?.trim().toLowerCase() === 'true';
   if (lobbyId === targetId) throw new Error('Укажите разные каналы ожидания и назначения.');
-  if (hideTarget && !roleId) throw new Error('Для HIDE_TARGET_DURING_CAPTCHA укажите CAPTCHA_ROLE_ID.');
-  return { token, lobbyId, targetId, noticeId, roleId, hideTarget };
+  if (hideTarget && roleIds.length === 0) throw new Error('Для HIDE_TARGET_DURING_CAPTCHA выберите хотя бы одну роль.');
+  return { token, lobbyId, targetId, noticeId, roleIds, hideTarget };
 }
 
 function readId(name, required = true) {
@@ -74,11 +75,18 @@ async function configure(client, config, images) {
   requirePermissions(target, botMember, ['ViewChannel', 'Connect', 'MoveMembers']);
   requirePermissions(noticeChannel, botMember, ['ViewChannel', 'SendMessages', 'ReadMessageHistory', 'AttachFiles']);
 
-  const role = config.roleId ? await lobby.guild.roles.fetch(config.roleId) : null;
-  if (config.roleId && (!role || role.id === lobby.guild.id)) {
-    throw new Error('Укажите в CAPTCHA_ROLE_ID ID отдельной роли на этом сервере.');
+  const roles = [];
+  if (config.roleIds.length > 0) {
+    const available = await lobby.guild.roles.fetch();
+    for (const id of config.roleIds) {
+      const role = available.get(id);
+      if (!role || id === lobby.guild.id) {
+        throw new Error('Одна из выбранных ролей отсутствует на этом сервере. Откройте панель «Роли» и сохраните актуальный список.');
+      }
+      roles.push(role);
+    }
   }
-  if (!role && target.permissionsFor(lobby.guild.roles.everyone).has(PermissionFlagsBits.Connect)) {
+  if (roles.length === 0 && target.permissionsFor(lobby.guild.roles.everyone).has(PermissionFlagsBits.Connect)) {
     throw new Error(`Запретите @everyone право Connect в «${target.name}» и разрешите его роли бота.`);
   }
 
@@ -90,7 +98,7 @@ async function configure(client, config, images) {
     await access.restoreAll();
     return;
   }
-  const verification = new VoiceVerification(lobby, target, noticeChannel, images, role?.id, temporaryAccess);
+  const verification = new VoiceVerification(lobby, target, noticeChannel, images, config.roleIds, temporaryAccess);
   activeVerification = verification;
   client.on(Events.VoiceStateUpdate, (oldState, newState) => {
     verification.onVoiceStateUpdate(oldState, newState).catch(reportError);
@@ -102,11 +110,12 @@ async function configure(client, config, images) {
     if (guild.id === lobby.guild.id) verification.syncLobby().catch(reportError);
   });
 
-  const directEntry = temporaryAccess || (role && target.permissionsFor(role).has([
+  const directEntry = temporaryAccess || roles.some((role) => target.permissionsFor(role).has([
     PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect,
   ]));
   const route = `${directEntry ? `«${target.name}» → ` : ''}«${lobby.name}» → «${target.name}»`;
-  const roleLabel = role ? ` для роли «${role.name}»` : '';
+  const roleLabel = roles.length === 1 ? ` для роли «${roles[0].name}»`
+    : roles.length > 1 ? ` для выбранных ролей (${roles.length})` : '';
   const accessLabel = temporaryAccess ? ' Канал скрывается на время проверки.' : '';
   console.log(`Бот ${client.user.tag} готов. ${route}${roleLabel}.${accessLabel}`);
   await verification.syncLobby();

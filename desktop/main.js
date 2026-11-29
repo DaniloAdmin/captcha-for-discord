@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
+import { readCaptchaRoleIds } from '../src/role-selection.js';
 
 const codeRoot = fileURLToPath(new URL('../', import.meta.url));
 const profileOverride = app.commandLine.getSwitchValue('user-data-dir');
@@ -26,8 +27,10 @@ const envFile = join(dataRoot, '.env');
 const groups = ['matching', 'other'];
 const photoExtensions = ['jpg', 'jpeg', 'png', 'webp'];
 const requiredConfigKeys = ['DISCORD_TOKEN', 'LOBBY_CHANNEL_ID', 'TARGET_CHANNEL_ID'];
-const optionalConfigKeys = ['VERIFY_CHANNEL_ID', 'CAPTCHA_ROLE_ID', 'HIDE_TARGET_DURING_CAPTCHA'];
+const roleConfigKeys = ['CAPTCHA_ROLE_IDS', 'CAPTCHA_ROLE_ID', 'HIDE_TARGET_DURING_CAPTCHA'];
+const optionalConfigKeys = ['VERIFY_CHANNEL_ID', ...roleConfigKeys];
 const configKeys = [...requiredConfigKeys, ...optionalConfigKeys];
+const discordId = /^\d{17,20}$/;
 const thumbnailCache = new Map();
 const maxLogs = 60;
 
@@ -39,7 +42,7 @@ let discordToken;
 let settingsQueue = Promise.resolve();
 let closing = false;
 let settingsModule;
-let importingConfig = false;
+let changingDiscordConfig = false;
 
 function redact(text) {
   const line = String(text);
@@ -159,7 +162,12 @@ function localDiscordConfig() {
   try {
     local = parseEnv(readFileSync(envFile, 'utf8'));
   } catch {}
-  return discordConfig({ ...local, ...process.env });
+  const effective = { ...local, ...process.env };
+  // A role list saved in the panel overrides stale role values inherited by the desktop process.
+  if (Object.hasOwn(local, 'CAPTCHA_ROLE_IDS')) {
+    for (const key of roleConfigKeys) effective[key] = local[key];
+  }
+  return discordConfig(effective);
 }
 
 function validateDiscordConfig(config) {
@@ -167,14 +175,15 @@ function validateDiscordConfig(config) {
     if (!config[key]) throw new Error(`В файле .env заполните ${key}.`);
   }
   if (!/^[A-Za-z0-9_.-]+$/.test(config.DISCORD_TOKEN)) throw new Error('Проверьте DISCORD_TOKEN в файле .env.');
-  for (const key of ['LOBBY_CHANNEL_ID', 'TARGET_CHANNEL_ID', 'VERIFY_CHANNEL_ID', 'CAPTCHA_ROLE_ID']) {
-    if (config[key] && !/^\d{17,20}$/.test(config[key])) throw new Error(`В файле .env укажите числовой ID в ${key}.`);
+  for (const key of ['LOBBY_CHANNEL_ID', 'TARGET_CHANNEL_ID', 'VERIFY_CHANNEL_ID']) {
+    if (config[key] && !discordId.test(config[key])) throw new Error(`В файле .env укажите числовой ID в ${key}.`);
   }
   if (config.LOBBY_CHANNEL_ID === config.TARGET_CHANNEL_ID) {
     throw new Error('В файле .env укажите разные каналы ожидания и назначения.');
   }
-  if (config.HIDE_TARGET_DURING_CAPTCHA.toLowerCase() === 'true' && !config.CAPTCHA_ROLE_ID) {
-    throw new Error('Для HIDE_TARGET_DURING_CAPTCHA укажите CAPTCHA_ROLE_ID.');
+  const roleIds = readCaptchaRoleIds(config);
+  if (config.HIDE_TARGET_DURING_CAPTCHA.toLowerCase() === 'true' && roleIds.length === 0) {
+    throw new Error('Для HIDE_TARGET_DURING_CAPTCHA выберите хотя бы одну роль.');
   }
 }
 
@@ -189,9 +198,8 @@ function hasDiscordConfig() {
 
 async function importDiscordConfig() {
   if (bot) throw new Error('Остановите бота перед импортом настроек Discord.');
-  if (importingConfig) throw new Error('Дождитесь завершения импорта настроек Discord.');
-  importingConfig = true;
-  const temporary = join(dataRoot, `.discord-config-${randomUUID()}.tmp`);
+  if (changingDiscordConfig) throw new Error('Дождитесь завершения обновления настроек Discord.');
+  changingDiscordConfig = true;
   try {
     const selection = await dialog.showOpenDialog(mainWindow, {
       title: 'Выберите файл .env с настройками Discord',
@@ -203,14 +211,121 @@ async function importDiscordConfig() {
     if ((await stat(input)).size > 64 * 1024) throw new Error('Выберите файл .env размером до 64 КБ.');
     const config = discordConfig(parseEnv(await readFile(input, 'utf8')));
     validateDiscordConfig(config);
-    const lines = configKeys.filter((key) => config[key]).map((key) => `${key}=${JSON.stringify(config[key])}`);
-    await writeFile(temporary, `${lines.join('\n')}\n`, { mode: 0o600, flag: 'wx', flush: true });
-    await rename(temporary, envFile);
+    await writeDiscordConfig(config);
     loadTokenForRedaction();
     return getState();
   } finally {
-    importingConfig = false;
+    changingDiscordConfig = false;
+  }
+}
+
+async function writeDiscordConfig(config, includeEmptyRoles = false) {
+  const temporary = join(dataRoot, `.discord-config-${randomUUID()}.tmp`);
+  try {
+    const lines = configKeys.filter((key) => config[key] || (includeEmptyRoles && roleConfigKeys.includes(key)))
+      .map((key) => `${key}=${JSON.stringify(config[key])}`);
+    await writeFile(temporary, `${lines.join('\n')}\n`, { mode: 0o600, flag: 'wx', flush: true });
+    await rename(temporary, envFile);
+  } finally {
     await rm(temporary, { force: true });
+  }
+}
+
+async function discordRequest(path, token) {
+  let response;
+  try {
+    response = await fetch(`https://discord.com/api/v10${path}`, {
+      headers: { Authorization: `Bot ${token}`, 'User-Agent': 'DiscordBot (https://discord.com, 1.0.0)' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    throw new Error('Не удалось связаться с Discord. Проверьте подключение и повторите попытку.');
+  }
+  if (response.status === 401) throw new Error('Discord отклонил токен бота. Проверьте DISCORD_TOKEN в файле .env.');
+  if (response.status === 403 || response.status === 404) {
+    throw new Error('Discord не дал открыть канал или сервер. Проверьте TARGET_CHANNEL_ID и доступ бота.');
+  }
+  if (response.status === 429) throw new Error('Discord временно ограничил запросы. Повторите попытку чуть позже.');
+  if (!response.ok) throw new Error('Discord не смог обработать запрос. Повторите попытку чуть позже.');
+  try {
+    return await response.json();
+  } catch {
+    throw new Error('Discord вернул ответ, который не удалось прочитать. Повторите попытку.');
+  }
+}
+
+async function fetchTargetGuildRoles(config, includeGuildName = false) {
+  const token = config.DISCORD_TOKEN;
+  const channel = await discordRequest(`/channels/${config.TARGET_CHANNEL_ID}`, token);
+  const guildId = channel?.guild_id;
+  if (typeof guildId !== 'string' || !discordId.test(guildId)) {
+    throw new Error('TARGET_CHANNEL_ID должен указывать на голосовой канал сервера.');
+  }
+  const [guildRoles, guild] = await Promise.all([
+    discordRequest(`/guilds/${guildId}/roles`, token),
+    includeGuildName ? discordRequest(`/guilds/${guildId}`, token).catch(() => null) : null,
+  ]);
+  if (!Array.isArray(guildRoles)) throw new Error('Discord вернул неверный список ролей. Повторите попытку.');
+  const roles = guildRoles.filter((role) => typeof role?.id === 'string' && discordId.test(role.id)
+      && role.id !== guildId && typeof role.name === 'string')
+    .sort((a, b) => b.position - a.position || a.name.localeCompare(b.name, 'ru'))
+    .map((role) => {
+      const color = role.colors?.primary_color ?? role.color;
+      return { id: role.id, name: role.name, color: Number.isInteger(color) ? color : 0 };
+    });
+  return { guildName: typeof guild?.name === 'string' ? guild.name : 'Сервер Discord', roles };
+}
+
+async function getRoleOptions() {
+  const config = localDiscordConfig();
+  validateDiscordConfig(config);
+  const options = await fetchTargetGuildRoles(config, true);
+  return {
+    ...options,
+    selectedRoleIds: readCaptchaRoleIds(config),
+    hideTarget: config.HIDE_TARGET_DURING_CAPTCHA.toLowerCase() === 'true',
+  };
+}
+
+async function saveSelectedRoles(roleIds) {
+  if (!Array.isArray(roleIds) || roleIds.some((id) => typeof id !== 'string' || !discordId.test(id))) {
+    throw new Error('Выберите роли из списка Discord.');
+  }
+  if (changingDiscordConfig) throw new Error('Дождитесь завершения обновления настроек Discord.');
+  if (phase === 'stopping') throw new Error('Дождитесь завершения остановки бота.');
+  changingDiscordConfig = true;
+  const selectedRoleIds = [...new Set(roleIds)];
+  try {
+    const config = localDiscordConfig();
+    validateDiscordConfig(config);
+    const { roles } = await fetchTargetGuildRoles(config);
+    const availableIds = new Set(roles.map((role) => role.id));
+    if (selectedRoleIds.some((id) => !availableIds.has(id))) {
+      throw new Error('Одна из выбранных ролей больше не доступна. Обновите список ролей Discord.');
+    }
+    const hideTarget = selectedRoleIds.length > 0 && config.HIDE_TARGET_DURING_CAPTCHA.toLowerCase() === 'true';
+    const updated = {
+      ...config,
+      CAPTCHA_ROLE_IDS: selectedRoleIds.join(','),
+      CAPTCHA_ROLE_ID: selectedRoleIds.length === 1 ? selectedRoleIds[0] : '',
+      HIDE_TARGET_DURING_CAPTCHA: String(hideTarget),
+    };
+    const restart = Boolean(bot && phase !== 'stopping');
+    if (bot) await stopBot();
+    try {
+      await writeDiscordConfig(updated, true);
+    } finally {
+      if (restart && !closing) {
+        await launchBot(true).catch((error) => {
+          phase = 'error';
+          log('error', error.message);
+        });
+      }
+    }
+    return { bot: getBotState(), selectedRoleIds, hideTarget };
+  } finally {
+    changingDiscordConfig = false;
   }
 }
 
@@ -299,9 +414,13 @@ async function deletePhoto(group, name) {
 }
 
 async function startBot() {
+  return launchBot();
+}
+
+async function launchBot(fromConfigUpdate = false) {
   await settingsQueue;
   if (bot || closing) return getBotState();
-  if (importingConfig) throw new Error('Дождитесь завершения импорта настроек Discord.');
+  if (changingDiscordConfig && !fromConfigUpdate) throw new Error('Дождитесь завершения обновления настроек Discord.');
   if (!hasDiscordConfig()) throw new Error('Сначала импортируйте файл .env с настройками Discord.');
   const entry = join(codeRoot, 'src', 'index.js');
   const runtimeMissing = app.isPackaged && process.platform === 'win32'
@@ -309,12 +428,14 @@ async function startBot() {
   if (!existsSync(entry) || runtimeMissing) {
     throw new Error('Файлы запуска отсутствуют. Закройте панель и снова откройте Captcha-for-Discord.exe.');
   }
-  loadTokenForRedaction();
+  const config = localDiscordConfig();
+  discordToken = config.DISCORD_TOKEN;
+  const roleEnvironment = Object.fromEntries(roleConfigKeys.map((key) => [key, config[key]]));
   const child = fork(entry, [], {
     cwd: dataRoot,
     execPath: process.execPath,
     execArgv: ['--env-file-if-exists=.env'],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    env: { ...process.env, ...roleEnvironment, ELECTRON_RUN_AS_NODE: '1' },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     windowsHide: true,
   });
@@ -342,7 +463,7 @@ async function startBot() {
   child.once('close', (code) => {
     if (bot !== runningBot) return;
     bot = null;
-    phase = phase === 'stopping' || code === 0 ? 'stopped' : 'error';
+    phase = code === 0 ? 'stopped' : 'error';
     log(phase === 'stopped' ? 'info' : 'error', phase === 'stopped' ? 'Бот остановлен.' : `Бот завершил работу${code === null ? '' : ` с кодом ${code}`}.`);
   });
   return getBotState();
@@ -356,9 +477,10 @@ async function stopBot() {
     log('info', 'Останавливаем бота…');
     runningBot.stopping = new Promise((resolve, reject) => {
       const { child } = runningBot;
-      const ended = () => {
+      const ended = (code) => {
         clearTimeout(timer);
-        resolve(getBotState());
+        if (code === 0) resolve(getBotState());
+        else reject(new Error('Бот завершился с ошибкой остановки. Проверьте журнал.'));
       };
       const timer = setTimeout(() => {
         child.off('close', ended);
@@ -444,6 +566,8 @@ if (!app.requestSingleInstanceLock()) {
   registerHandler('captcha:activate-preset', activatePreset);
   registerHandler('captcha:set-preset-mode', setPresetMode);
   registerHandler('captcha:import-discord-config', importDiscordConfig);
+  registerHandler('captcha:get-role-options', getRoleOptions);
+  registerHandler('captcha:save-selected-roles', saveSelectedRoles);
   registerHandler('captcha:start-bot', startBot);
   registerHandler('captcha:stop-bot', stopBot);
   app.on('second-instance', () => {

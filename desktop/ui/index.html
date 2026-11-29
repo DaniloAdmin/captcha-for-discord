@@ -17,6 +17,7 @@
       </div>
       <div class="bot-controls">
         <button id="discord-config" class="button button-config" type="button" title="Импортировать настройки Discord из файла .env" disabled>Импорт .env</button>
+        <button id="roles-button" class="button button-config" type="button" aria-haspopup="dialog" disabled>Роли</button>
         <div id="bot-status" class="status" data-phase="stopped" role="status">
           <span class="status-dot" aria-hidden="true"></span>
           <span id="bot-status-text">Загрузка…</span>
@@ -126,5 +127,37 @@
 
     <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
   </main>
+
+  <dialog id="roles-dialog" class="roles-dialog" aria-labelledby="roles-heading" aria-describedby="roles-description">
+    <form id="roles-form" method="dialog">
+      <header class="roles-header">
+        <div>
+          <p id="roles-guild" class="roles-guild" hidden></p>
+          <h2 id="roles-heading">Кто проходит капчу</h2>
+        </div>
+        <button id="roles-close" class="button button-config roles-close" type="button" aria-label="Закрыть" autofocus>×</button>
+      </header>
+      <p id="roles-description" class="roles-description">Капчу проходит участник с любой из отмеченных ролей.</p>
+      <p id="roles-operation" class="roles-description" role="status"></p>
+      <p id="roles-error" class="roles-error" role="alert" hidden></p>
+      <button id="roles-retry" class="button button-config" type="button" hidden>Повторить загрузку</button>
+
+      <fieldset id="roles-options" class="roles-options" hidden>
+        <legend class="visually-hidden">Роли сервера</legend>
+        <label class="visually-hidden" for="roles-search">Поиск по названию роли</label>
+        <input id="roles-search" type="text" placeholder="Найти роль" autocomplete="off" spellcheck="false">
+        <div id="roles-list" class="roles-list"></div>
+        <p id="roles-count" class="roles-count" role="status"></p>
+        <p id="roles-empty-note" class="roles-description" hidden>Если оставить список без галочек, капчу будут проходить все, кто заходит в канал ожидания. Для этого отключи право «Подключаться» у @everyone в основном канале.</p>
+        <p id="roles-hide-note" class="roles-description" hidden>Временное скрытие голосового канала отключится.</p>
+      </fieldset>
+
+      <footer class="roles-footer">
+        <p id="roles-restart" class="roles-description" hidden>При сохранении бот перезапустится.</p>
+        <button id="roles-cancel" class="button button-config" type="button">Отмена</button>
+        <button id="roles-save" class="button button-primary" type="submit" disabled>Сохранить</button>
+      </footer>
+    </form>
+  </dialog>
 </body>
 </html>

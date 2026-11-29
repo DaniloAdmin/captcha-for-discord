@@ -67,12 +67,12 @@ export class VoiceVerification {
   #approvedReturns = new Map();
   #stopping = false;
 
-  constructor(lobby, target, noticeChannel, images, roleId, temporaryAccess) {
+  constructor(lobby, target, noticeChannel, images, roleIds, temporaryAccess) {
     this.lobby = lobby;
     this.target = target;
     this.noticeChannel = noticeChannel;
     this.images = images;
-    this.roleId = roleId;
+    this.roleIds = Array.isArray(roleIds) ? roleIds : roleIds ? [roleIds] : [];
     this.temporaryAccess = temporaryAccess;
   }
 
@@ -82,7 +82,7 @@ export class VoiceVerification {
   }
 
   #mustVerify(member) {
-    return !member.user.bot && (!this.roleId || member.roles.cache.has(this.roleId));
+    return !member.user.bot && (this.roleIds.length === 0 || this.roleIds.some((id) => member.roles.cache.has(id)));
   }
 
   async syncLobby() {
@@ -112,7 +112,7 @@ export class VoiceVerification {
       if (!current()) return;
       if (channelId === this.lobby.id) {
         await this.#startSession(userId);
-      } else if (this.roleId && channelId === this.target.id && !approvedReturn) {
+      } else if (this.roleIds.length > 0 && channelId === this.target.id && !approvedReturn) {
         await this.#redirectToLobby(userId, current);
       }
     });
@@ -300,7 +300,7 @@ export class VoiceVerification {
       return;
     }
     // Событие о возврате может прийти раньше ответа на запрос перемещения.
-    const approval = this.roleId ? Symbol() : undefined;
+    const approval = this.roleIds.length > 0 ? Symbol() : undefined;
     if (approval) this.#approvedReturns.set(userId, approval);
     let restored = false;
     let moved = false;
